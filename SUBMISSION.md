@@ -4,7 +4,7 @@
 **Candidate:** Samarth Agarwal  
 **Institution & Roll Identifier:** Vellore Institute of Technology, Bhopal | 23BCE11671  
 **GitHub Repository Link:** https://github.com/samarth22-png/VoxGuard  
-**Target Commit Hash:** Latest commit on `main` (see `GITHUB_RELEASE_REPORT.md`)  
+**Target Commit Hash:** ee8376bea8ed2e0d507c621810050c956a7cd4bd
 
 ## 1. Problem Definition
 
