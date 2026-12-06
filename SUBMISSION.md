@@ -1,60 +1,67 @@
-# Problem 4 — AI Voice Agent Safety & Invariant Verification Platform
+# Problem 4 – AI Voice Agent Safety & Invariant Verification
 
-**Platform:** VoxGuard (*Trust Every Voice. Verify Every Action.*)  
+**Project:** VoxGuard (*Trust Every Voice. Verify Every Action.*) — AI Voice Agent Safety & Invariant Verification Platform  
 **Candidate:** Samarth Agarwal  
-**Target Scale:** 100,000 calls/day (~1.16 calls/s avg, ~8–15+ calls/s peak)
+**Institution & Roll Identifier:** Vellore Institute of Technology, Bhopal | 23BCE11671  
+**GitHub Repository Link:** https://github.com/samarth22-png/VoxGuard  
+**Target Commit Hash:** Latest commit on `main` (see `GITHUB_RELEASE_REPORT.md`)  
 
 ## 1. Problem Definition
 
-Autonomous voice agents risk unauthorized approval promises, sensitive data exposure, missing disclosures, and prompt injection. Auditing them reliably requires guarantees beyond keyword matching or unverified LLM scores: duplicate requests, Redis outages, malformed AI outputs, and partial evaluations must never silently yield a `PASSED` compliance verdict.
+Autonomous voice agents in financial and customer workflows risk unauthorized financial commitments, sensitive data leaks, omitted disclosures, and prompt injection. At 100,000 daily calls (~1.16 avg, ~8–15+ peak calls/s), safety auditing must survive duplicate requests, transient queue or LLM failures, hallucinated quotes, and uncertain findings without silently returning `PASSED`.
 
-## 2. Solution Approach
+## 2. Solution Approach with Use Case
 
-1. `POST /api/v1/calls` authenticates callers (`ADMIN`/`ANALYST`) and atomically inserts the normalized transcript, payload hashes, pinned `PUBLISHED` policy version, `QUEUED` `AuditRun`, `AuditEvent`, and `OutboxEvent` inside one PostgreSQL transaction.
-2. Outbox dispatchers claim pending rows (`FOR UPDATE SKIP LOCKED`) and enqueue BullMQ jobs (`audit` queue; exhausted jobs route to `audit:dlq`).
-3. Workers acquire fenced `lockToken` leases, evaluate deterministic rules (`safe-regex2`) and PII-redacted semantic checks, verify UTF-16 transcript offsets + SHA-256 hashes, compute bounded risk (`0–100`) and verdict, and finalize state via guarded transitions.
-4. Reviewers append decisions without altering automated verdicts; replay spawns an isolated run (`replayOfRunId`).
+1. Clients authenticate (`/api/v1/auth/login`) and submit transcripts with `Idempotency-Key` to `POST /api/v1/calls`.
+2. An ACID PostgreSQL transaction normalizes turns, hashes payloads, pins the active `PUBLISHED` policy version, and persists `Call`, `QUEUED` `AuditRun`, `AuditEvent`, and `OutboxEvent`.
+3. Workers run deterministic rules (`safe-regex2`) and PII-redacted semantic checks, emitting `CONFIRMED`, `UNCERTAIN`, or `REJECTED` findings across 10 safety categories with confidence `[0, 1]`, recommended actions, and SHA-256 UTF-16 transcript spans.
+4. `aggregateVerdict` and `computeAuditRisk` produce verdicts and `0–100` risk scores surfaced in the console.
+5. Administrators validate schemas/regexes and run non-mutating simulations before publishing immutable policies.
+
+**Trade-off:** Transactional outbox adds DB write cost over direct BullMQ calls so accepted calls survive Redis outages.
 
 ## 3. User Interface Design
 
-An authenticated React 19 + TypeScript + Vite console (`frontend/`) provides login (`POST /api/v1/auth/login`), `sessionStorage` Bearer auth, `401` expiry reset, and role-scoped navigation (`ADMIN`, `ANALYST`, `VIEWER`). Views cover Overview KPIs, Analytics trends (`ADMIN`), Call/Audit inspection with highlighted UTF-16 evidence spans, Human Review Queue, Policy Workbench + non-mutating Simulator, and System Health.
+An authenticated React 19/TypeScript/Vite console (`voxguard-frontend`) provides Overview KPIs (audited calls, compliance rate, critical violations, high-risk calls), verdict/throughput/category analytics (`ADMIN`), Call and Audit pages with highlighted UTF-16 evidence spans, an append-only Human Review queue (`CONFIRM`, `OVERRIDE_PASS`, `OVERRIDE_FLAG`, `ESCALATE`), Policy Workbench + dry-run Simulator, and System Health. UI controls align with server-side RBAC (`ADMIN`, `ANALYST`, `VIEWER`).
 
 ## 4. System Architecture & Technical Approach
 
-- **Stack:** Node.js (`v24.16.0` verified), TypeScript, Express 5, PostgreSQL 16 (Prisma 6.19.3, 3 migrations, triggers/constraints), Redis 7 / BullMQ, Zod, Pino log redaction, Jest, Supertest, `fast-check`.
-- **Auth & RBAC:** Salted `scrypt` password hashes (`timingSafeEqual`), HMAC-SHA256 `v1` tokens, required production `AUTH_TOKEN_SECRET`, server-side role guards, and `tenantId` scoping against `calls.source`.
-- **Finding Model:** `CONFIRMED`, `UNCERTAIN`, and `REJECTED` statuses, category tags, bounded confidence `[0, 1]`, geometric decay (`0.35^seen`), and tier ceilings.
+VoxGuard runs as a two-process TypeScript monolith (`server.ts`, `worker.ts`) on Node.js (`v24.16.0`), Express 5, PostgreSQL 16 (Prisma 6.19.3, 3 migrations, 12 triggers), Redis 7/BullMQ + `audit:dlq`, Zod, `scrypt` + HMAC-SHA256 Bearer tokens, and Pino secret redaction.
+
+- **Status Separation:** `executionStatus` (`QUEUED`, `RUNNING`, `RETRY_WAIT`, `COMPLETED`, `PARTIAL`, `FAILED`, `CANCELLED`) is separated from `verdict` (`PASSED`, `FLAGGED`, `NEEDS_REVIEW`, `INCONCLUSIVE`).
+- **Outbox & Leases:** `dispatchOutboxBatch` claims pending rows via `FOR UPDATE SKIP LOCKED`; `claimAuditRun` acquires `FOR UPDATE` locks with per-attempt `lockToken` UUIDs and stale reclamation (`reconcileOutboxAndRuns`); `persistFinalization` re-locks via `FOR UPDATE` and rejects terminal overwrites.
+- **Risk Model (`src/domain/risk.ts`):** Active findings sum `SEVERITY_WEIGHT` (`CRITICAL=48`, `HIGH=28`, `MEDIUM=14`, `LOW=6`) × `STATUS_MULTIPLIER` (`CONFIRMED=1`, `UNCERTAIN=0.6`, `REJECTED=0`) × `(0.5+0.5*clampUnit(confidence))` × `0.35^seen` per check. Tier caps (`LOW<=24`, `MEDIUM<=54`, `HIGH<=79`) block low-severity inflation; `UNCERTAIN` floors `35`, incomplete/inconclusive floors `55`, confirmed critical `>=80`, deterministic critical `>=85` (`<25 LOW`, `25–54 MODERATE`, `55–79 HIGH`, `>=80 CRITICAL`).
 
 ## 5. Invariants, Concurrency & Edge Conditions
 
-- Confirmed `CRITICAL` deterministic findings force `FLAGGED` and `riskScore >= 85` (`CRITICAL`) regardless of semantic output.
-- `UNCERTAIN` findings floor `riskScore >= 35` and route to `NEEDS_REVIEW`; incomplete/inconclusive runs floor `riskScore >= 55`.
-- `REJECTED` findings contribute zero risk weight.
-- `PASSED` requires 100% mandatory coverage, zero active/uncertain findings, valid evidence, and `COMPLETED` execution.
-- DB constraints, partial unique indexes, and 12 triggers protect terminal audits, published policies, evidence existence, and single-winner review supersession.
+**Unit-verified (`tests/unit/`, 10 suites, 61 tests passed):**
+- `CONFIRMED CRITICAL` deterministic findings force `FLAGGED` and `riskScore >= 85`, overriding semantic results (`verdict.test.ts`, `safety.test.ts`, `policySimulation.test.ts`).
+- `REJECTED` findings add `0` risk; `UNCERTAIN` findings floor `>=35` and route to `NEEDS_REVIEW`.
+- `clampUnit`, `clampCoverage`, and `clampConfidence` prevent `NaN`/missing corruption; 100 `fast-check` runs verify `[0, 100]` risk bounds.
+- Evidence logic preserves Unicode offsets, repeated/multi-turn quotes, and PII masking, while rejecting empty transcripts, whitespace/mismatched quotes, and out-of-bounds offsets (`transcript.test.ts`).
+- Simulation shares `validateSemanticOutput` and timeouts without DB mutation; auth tests verify `401`/`403` RBAC and tenant isolation (`security.test.ts`).
+
+**DB-level design (`prisma/migrations/`, `tests/integration/`, unexecuted locally):** Partial unique indexes enforce initial-run and review-supersession uniqueness; 12 triggers lock published policies, terminal audits, and evidence presence.
 
 ## 6. Empirical Benchmarks & Performance Metrics
 
-**Measured locally on Windows (`Node.js v24.16.0`)** after all Phase 8.1 edits:
-- **Checks & Builds:** Backend `typecheck` + `build` passed; Frontend `typecheck` + Vite build (`@rollup/wasm-node@4.70.0`, 2,070 modules, 12.81 s) passed.
-- **Automated Tests:** **10 Jest suites, 61 tests passed** (domain, `fast-check` risk properties, UTF-16 evidence, simulation, API contracts, auth/RBAC/tenant isolation).
-- **Pipeline Benchmark (`npm run benchmark:pipeline`, mock evaluator; excludes Postgres/Redis/LLM I/O):**
-  - Domain in-process (500 runs, c=1): **9,506.08/s**, p50 `0.09 ms`, p99 `0.31 ms`
-  - Domain in-process (500 runs, c=10): **13,193.20/s**, p50 `0.65 ms`, p99 `1.50 ms`
-  - HTTP `POST /policies/simulate` (200 req, c=10): **310.12/s**, p50 `23.86 ms`, p99 `125.30 ms`, `0` errors
-  - HTTP `POST /policies/simulate` (200 req, c=25): **444.36/s**, p50 `54.25 ms`, p99 `96.74 ms`, `0` errors
+Measured locally on Windows (`Node.js v24.16.0`) via `npm run benchmark:pipeline` with `MockSemanticEvaluator` (**excludes Postgres/Redis/LLM I/O**, `0` errors):
 
-**Measured vs. Projected:** Above numbers measure local CPU/Express evaluation only. Production 100k/day workloads with PostgreSQL I/O and 300–1,500 ms LLM calls are **projected** to be LLM-latency bound, requiring bounded provider concurrency rather than API CPU scaling.
+|Workload (`benchmarkPipeline.ts`)|Conc|Rate|p50|p95|p99|RSS|
+|---|---:|---:|---:|---:|---:|---:|
+|Domain in-process (500 calls)|1|7,196.75/s|0.10ms|0.28ms|0.62ms|78.61MB|
+|Domain in-process (500 calls)|10|14,260.01/s|0.59ms|1.28ms|1.64ms|79.21MB|
+|HTTP `/policies/simulate` (200)|10|341.43/s|20.07ms|47.63ms|123.57ms|126.74MB|
+|HTTP `/policies/simulate` (200)|25|489.23/s|42.38ms|91.95ms|101.68ms|145.58MB|
 
-**Unexecuted Integration Disclosure:** PostgreSQL, Redis, and Docker were unavailable locally (`ports 5432/6379 closed`). `prisma migrate deploy` and all 5 `tests/integration/` suites (`api`, `audits`, `concurrency`, `outbox`, `stateMachine`) remain **unexecuted** after Phase 8/8.1 edits.
+**Verification:** Backend `typecheck`/`build`, frontend `typecheck`/`vite build` (`@rollup/wasm-node`), and 10 unit suites (61 tests) passed. **Limitations:** Docker, PostgreSQL (`5432`), and Redis (`6379`) were unavailable locally; migrations, integration suites (`tests/integration/`), and 100k/day E2E throughput remain unverified.
 
 ## 7. Trade-Off Analysis & Scalability Limits
 
-A two-process modular monolith avoids distributed 2PC via ACID PostgreSQL transactions, coupling single-DB write throughput (`calls`, `audit_events`, `outbox_events`) and worker reconciler polling (`take: 50`). Auth uses static `AUTH_USERS_JSON` without Redis `jti` token revocation or HTTP rate limiting. Scaling 10× requires LLM concurrency semaphores/circuit breakers, PostgreSQL partitioning, analytics read replicas, and gateway rate limiting.
+Deterministic rules pair with confidence-calibrated semantic checks; outbox durability trades ingestion latency for reliability; `AUTH_USERS_JSON` avoids user-table migrations. At 10× volume, external LLM latency, PostgreSQL write contention, and worker-local reconcilers (`take: 50`) become bottlenecks. Proposed future work: horizontal workers, partitioned priority queues, LLM semaphores/circuit breakers, DB partitioning with analytics read replicas, Redis `jti` revocation, and HTTP rate limiting.
 
 ## 8. AI Assistance Audit Log
 
-AI assistants supported repository auditing, Phase 8 bug fixes, Phase 8.1 auth/RBAC hardening, and tests; all changes were inspected and compiled. Key fixes verified:
-1. **Risk Score Bounds (`BUG-01`/`BUG-02`):** Guarded non-finite confidence (`NaN`), added `0.35^seen` decay and tier ceilings.
-2. **Simulation Parity (`BUG-04`):** Unified `validateSemanticOutput`, timeout guards, and integrity checks across production and simulation.
-3. **Infra Fixes:** Resolved Windows Rollup `ERR_DLOPEN_FAILED` via `@rollup/wasm-node@4.70.0` and fixed `docker-compose.yml` worker `AUTH_TOKEN_SECRET` / `AUTH_USERS_JSON` quoting.
+Google Antigravity (Gemini) supported architecture audit, security hardening, test synthesis, and docs alongside the inherited `OpenCode` baseline. Genuine AI-introduced defects diagnosed and fixed:
+1. **`NaN` & Inflation Risk Bugs (`BUG-01`/`BUG-02`):** Initial risk code propagated `NaN` confidence into `LOW` verdicts and let repeated `LOW` hits reach `CRITICAL`; resolved with finite guards, `0.35^seen` decay, and tier ceilings.
+2. **Simulation & Infra Gaps (`BUG-04`):** Simulation skipped `validateSemanticOutput`/timeouts; Docker `worker` missed `AUTH_TOKEN_SECRET`; Vite failed on Rollup's blocked Windows `.node` addon (fixed via `@rollup/wasm-node`).

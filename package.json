@@ -19,6 +19,7 @@
     "db:migrate:dev": "prisma migrate dev",
     "db:seed": "tsx src/scripts/seed.ts",
     "demo": "tsx src/scripts/demo.ts",
+    "quickstart": "tsx src/scripts/quickstart.ts",
     "benchmark": "tsx src/scripts/benchmark.ts",
     "benchmark:pipeline": "tsx src/scripts/benchmarkPipeline.ts",
     "test": "jest --runInBand",

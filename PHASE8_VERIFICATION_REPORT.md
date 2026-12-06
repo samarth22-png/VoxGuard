@@ -31,20 +31,20 @@
   - `REJECTED` findings contribute `0` active violation weight.
   - `UNCERTAIN` findings (`AMBIGUOUS` or semantic `FAIL` with `confidence < 0.75`) enforce `riskScore >= 35` (`>= MODERATE`) and route verdict to `NEEDS_REVIEW` (never `PASSED`).
   - `INCONCLUSIVE`, provider failures, or invalid evidence enforce `riskScore >= 55` (`>= HIGH`).
-  - Verified threshold boundaries (`0, 24, 25, 54, 55, 79, 80, 100`) and randomized property-based invariants (`100` `fast-check` runs) in [tests/unit/safety.test.ts](file:///C:/Users/Samarth/Downloads/Modus-main/Modus-main/tests/unit/safety.test.ts).
+  - Verified threshold boundaries (`0, 24, 25, 54, 55, 79, 80, 100`) and randomized property-based invariants (`100` `fast-check` runs) in [tests/unit/safety.test.ts](tests/unit/safety.test.ts).
 
 ### 2.2 Evidence Verification
 - Verified `makeEvidence`, `validateEvidence`, `resolveSemanticEvidence`, and `redactForProvider` (`src/domain/transcript.ts`):
-  - Tested repeated quotations within a turn, identical quotations across multiple turns, Unicode/emoji UTF-16 code-unit spans, PII-redacted text preservation, whitespace-only quote rejection, similar-but-non-identical quote rejection, out-of-bounds span rejection, and empty transcript rejection in [tests/unit/transcript.test.ts](file:///C:/Users/Samarth/Downloads/Modus-main/Modus-main/tests/unit/transcript.test.ts).
+  - Tested repeated quotations within a turn, identical quotations across multiple turns, Unicode/emoji UTF-16 code-unit spans, PII-redacted text preservation, whitespace-only quote rejection, similar-but-non-identical quote rejection, out-of-bounds span rejection, and empty transcript rejection in [tests/unit/transcript.test.ts](tests/unit/transcript.test.ts).
 
 ### 2.3 Policy Simulation & Regression
-- Verified in [tests/unit/policySimulation.test.ts](file:///C:/Users/Samarth/Downloads/Modus-main/Modus-main/tests/unit/policySimulation.test.ts) and [tests/unit/apiContract.test.ts](file:///C:/Users/Samarth/Downloads/Modus-main/Modus-main/tests/unit/apiContract.test.ts):
+- Verified in [tests/unit/policySimulation.test.ts](tests/unit/policySimulation.test.ts) and [tests/unit/apiContract.test.ts](tests/unit/apiContract.test.ts):
   - Simulation executes strictly in memory (`validatePolicyCandidate` / `simulatePolicyEvaluation`) without mutating DB tables.
   - Simulation and production share `validateSemanticOutput`, `aggregateVerdict`, `computeAuditRisk`, `assertPolicyIntegrity`, `parseStoredTranscript`, and `PROVIDER_TIMEOUT_MS` timeout semantics.
   - Regression test verifies that tightening a policy rule detects verdict (`PASSED -> FLAGGED`) and risk-score shifts on a golden transcript.
 
 ### 2.4 Database Migration Review & Rollback Strategy
-- Reviewed [prisma/schema.prisma](file:///C:/Users/Samarth/Downloads/Modus-main/Modus-main/prisma/schema.prisma) and [prisma/migrations/20261206100000_safety_findings_and_risk/migration.sql](file:///C:/Users/Samarth/Downloads/Modus-main/Modus-main/prisma/migrations/20261206100000_safety_findings_and_risk/migration.sql):
+- Reviewed [prisma/schema.prisma](prisma/schema.prisma) and [prisma/migrations/20261206100000_safety_findings_and_risk/migration.sql](prisma/migrations/20261206100000_safety_findings_and_risk/migration.sql):
   - Additive-only columns with safe defaults (`category = 'POLICY_VIOLATION'`, `confidence = 1`, `recommended_action = 'REVIEW_REQUIRED'`, `risk_score = 0`, `risk_level = 'LOW'`) preserve all existing rows and enum values (`FindingStatus.CONFIRMED`).
   - `ALTER TYPE "FindingStatus" ADD VALUE IF NOT EXISTS` does not reference new enum literals inside DML/constraints in the same transaction block, avoiding PostgreSQL `55P04` errors during `prisma migrate deploy`.
   - New indexes (`audit_runs_completed_at_idx`, `audit_runs_risk_level_idx`, `findings_category_status_idx`) match `analytics.service.ts` and `audits.service.ts` predicates.
@@ -57,7 +57,7 @@
 
 ### 2.5 Worker, Queue & API Integration
 - Inspected `src/services/outbox.service.ts`, `src/services/queue.ts`, `src/worker.ts`, and `src/api/routes/*`.
-- **Security/Auth Status:** API authentication, RBAC, and HTTP rate limiting remain unimplemented in this codebase (consistent with the baseline architecture); defensive HTTP headers (`nosniff`, `DENY`, `no-referrer`) and strict Zod input/date-range validation were verified via `supertest` in [tests/unit/apiContract.test.ts](file:///C:/Users/Samarth/Downloads/Modus-main/Modus-main/tests/unit/apiContract.test.ts).
+- **Security/Auth Status:** API authentication, RBAC, and HTTP rate limiting remain unimplemented in this codebase (consistent with the baseline architecture); defensive HTTP headers (`nosniff`, `DENY`, `no-referrer`) and strict Zod input/date-range validation were verified via `supertest` in [tests/unit/apiContract.test.ts](tests/unit/apiContract.test.ts).
 
 ---
 
@@ -72,7 +72,7 @@
   - **50 tests passed, 50 total** in `5.996 s`.
 
 ### 3.2 Reproducible Pipeline & Simulation Benchmark (`npm run benchmark:pipeline`)
-Measured locally on Windows (`Node.js v24.16.0`) using [src/scripts/benchmarkPipeline.ts](file:///C:/Users/Samarth/Downloads/Modus-main/Modus-main/src/scripts/benchmarkPipeline.ts) with the deterministic + mock semantic evaluator (**excludes PostgreSQL disk I/O, Redis queue transport, and live LLM network latency**):
+Measured locally on Windows (`Node.js v24.16.0`) using [src/scripts/benchmarkPipeline.ts](src/scripts/benchmarkPipeline.ts) with the deterministic + mock semantic evaluator (**excludes PostgreSQL disk I/O, Redis queue transport, and live LLM network latency**):
 
 | Workload | Requests | Concurrency | Errors | Throughput | p50 (ms) | p95 (ms) | p99 (ms) | RSS (MB) | Heap Used (MB) |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
